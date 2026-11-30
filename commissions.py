@@ -186,8 +186,7 @@ class Commissions:
                 if not valid:
                     raise SpawnError("child_result_unverified", "SPAWN did not return the exact child draft receipt. Retry the same draft.", uncertain=True)
             except SpawnError as exc:
-                if not exc.uncertain:
-                    self.state.set("pending_children", args["job_id"], None)
+                self.state.reject_command("pending_children", args["job_id"], exc, recovering=pending is not None)
                 raise
             self.state.set("pending_children", args["job_id"], None)
             return result
