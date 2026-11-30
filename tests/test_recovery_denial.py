@@ -84,6 +84,49 @@ class RecoveryDenialTests(unittest.TestCase):
                     else:
                         self.assertIsNone(jobs.state.get("pending", "job"))
 
+    def heartbeat_fixture(self):
+        server, backend = Server(), Store()
+        server.job["state"] = {"execution": "running"}
+        jobs = Jobs(client=server, state=State(backend=backend))
+        jobs.snapshot = lambda job_id: copy.deepcopy(server.job)
+        jobs.require_active = lambda conversation, job: None
+        jobs.state.set("active", "chat", {"job_id": "job"})
+        jobs.state.set("job_owner", "job", "chat")
+        with self.assertRaises(SpawnError):
+            jobs._command(server.job, "heartbeat")
+        return jobs, server
+
+    def test_terminal_cleanup_waits_for_original_heartbeat(self):
+        jobs, server = self.heartbeat_fixture()
+        server.job["state"]["execution"] = "cancelled"
+        original = jobs.state.get("pending", "job")
+        with self.assertRaises(SpawnError) as caught:
+            jobs.heartbeat("job", "chat", background=True)
+        self.assertEqual("pending_outcome", caught.exception.code)
+        server.denial = "LEASE_EXPIRED"
+        with self.assertRaises(SpawnError) as caught:
+            jobs.heartbeat("job", "chat")
+        self.assertTrue(caught.exception.uncertain)
+        self.assertEqual(original, jobs.state.get("pending", "job"))
+        self.assertEqual("chat", jobs.state.get("job_owner", "job"))
+        server.denial = None
+        result = jobs.heartbeat("job", "chat")
+        self.assertEqual("cancelled", result["state"]["execution"])
+        self.assertEqual(1, len(server.receipts))
+        self.assertEqual([server.calls[0]] * 3, server.calls)
+        self.assertIsNone(jobs.state.get("pending", "job"))
+        self.assertIsNone(jobs.state.get("job_owner", "job"))
+
+    def test_ambiguous_heartbeat_expiry_never_resumes(self):
+        jobs, server = self.heartbeat_fixture()
+        server.denial = "LEASE_EXPIRED"
+        with self.assertRaises(SpawnError) as caught:
+            jobs.progress({"job_id": "job", "message": "continue", "waiting_for_input": False}, "chat")
+        self.assertEqual("LEASE_EXPIRED", caught.exception.code)
+        self.assertTrue(caught.exception.uncertain)
+        self.assertEqual([server.calls[0]] * 2, server.calls)
+        self.assertIsNotNone(jobs.state.get("pending", "job"))
+
     def test_first_definitive_denial_can_release_unsent_intent(self):
         server = Server()
         server.denial = "LEASE_EXPIRED"
