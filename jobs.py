@@ -241,6 +241,8 @@ class Jobs:
             if pending and (background or pending["intent"] != digest(["heartbeat", {}])):
                 raise SpawnError("pending_outcome", "Lease refresh paused while a prior action's outcome is uncertain.")
             if job["state"]["execution"] in TERMINAL:
+                if pending:
+                    self._command(job, "heartbeat")
                 if self.keeper:
                     self.keeper.stop(job_id)
                 self.state.set("active", conversation, None)
