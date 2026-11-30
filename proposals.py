@@ -183,8 +183,7 @@ class Proposals:
                 if not valid:
                     raise SpawnError("proposal_result_unverified", "SPAWN did not return the exact proposal receipt. Retry these same terms to recover its outcome.", uncertain=True)
             except SpawnError as exc:
-                if not exc.uncertain:
-                    self.state.set("pending_proposal", args["request_id"], None)
+                self.state.reject_command("pending_proposal", args["request_id"], exc, recovering=pending is not None)
                 raise
             self.state.set("pending_proposal", args["request_id"], None)
             return result
