@@ -117,6 +117,7 @@ class Jobs:
             raise SpawnError("pending_outcome", "Resolve the pending child draft or file/package upload before another parent mutation.")
         intent = digest([action, extras])
         pending = self.state.get("pending", job_id)
+        recovering = pending is not None
         if pending and pending["intent"] != intent:
             raise SpawnError("pending_outcome", "Another action has an uncertain outcome. Retry that exact action first; no new mutation was sent.")
         if pending:
@@ -135,8 +136,7 @@ class Jobs:
         try:
             result = self.client.call_tool(names[action], arguments)
         except SpawnError as exc:
-            if not exc.uncertain:
-                self.state.set("pending", job_id, None)
+            self.state.reject_command("pending", job_id, exc, recovering=recovering)
             raise
         if action in {"accept", "resume"}:
             try:
@@ -274,7 +274,7 @@ class Jobs:
             try:
                 job = self.heartbeat(job_id, conversation)
             except SpawnError as exc:
-                if exc.code != "LEASE_EXPIRED":
+                if exc.code != "LEASE_EXPIRED" or exc.uncertain:
                     raise
                 job = self.snapshot(job_id)
                 self.require_active(conversation, job)
