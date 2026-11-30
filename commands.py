@@ -3,6 +3,7 @@ import json
 from .jobs import NOTICE
 from .spawn_client import SIGN_IN
 from .readiness import workflow_readiness
+from .discovery import discover
 
 CONNECT = "\n".join(["1. hermes plugins enable spawn-backrooms", "2. Set the public SPAWN_CLIENT_ID to hermes in the plugin's Hermes setup.", "3. " + SIGN_IN, "4. Review and approve the SPAWN consent screen, then run /spawn.", "SPAWN must register its Hermes client and allow loopback callbacks first."])
 
@@ -23,9 +24,13 @@ class Commands:
         return "Use /spawn status | jobs | job <id> | earnings | connect."
 
     def setup_cli(self, parser):
-        parser.add_argument("action", choices=("status", "doctor"), default="status", nargs="?")
+        parser.add_argument("action", choices=("status", "doctor", "discover"), default="status", nargs="?")
 
     def cli(self, args):
+        if args.action == "discover":
+            result = discover(self.jobs.client)
+            print(json.dumps(result, indent=2))
+            return 0 if result["ok"] else 1
         if args.action == "doctor":
             try:
                 from agent.secret_scope import get_secret
