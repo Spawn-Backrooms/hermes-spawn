@@ -42,6 +42,13 @@ class State:
             else:
                 self.memory[name] = copy.deepcopy(value)
 
+    def reject_command(self, kind, key, error, *, recovering):
+        # A current denial does not settle a previously retained unknown effect.
+        if recovering:
+            error.uncertain = True
+        elif not error.uncertain:
+            self.set(kind, key, None)
+
     def for_job(self, job_id):
         with self.lock:
             return self.job_locks.setdefault(job_id, threading.RLock())
