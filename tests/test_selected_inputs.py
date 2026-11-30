@@ -2,9 +2,11 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from tests.support import load
 
@@ -13,7 +15,23 @@ State = load("state").State
 SpawnError = load("spawn_client").SpawnError
 
 MANIFEST = "a" * 64
+MANIFEST_TWO = "e" * 64
 TEXT = "theorem harmless : ∀ p : Prop, p → p := fun _ h => h\n"
+TEXT_TWO = "theorem second : True := trivial\n"
+
+
+def _payload(manifest, text, name="proof.lean"):
+    raw = text.encode("utf-8")
+    return {
+        "manifest_hash": manifest,
+        "text": text,
+        "descriptor": {
+            "name": name,
+            "media_type": "text/plain",
+            "size_bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        },
+    }
 
 
 class InputServer:
@@ -21,12 +39,11 @@ class InputServer:
         self.job = {"job_id": "job", "installation_id": "install", "grant_epoch": 1,
                     "order_hash": "b" * 64, "quote_hash": "c" * 64,
                     "quote": {"input_manifest_hashes": [MANIFEST]}}
-        self.value = {"manifest_hash": MANIFEST, "text": TEXT,
-                      "descriptor": {"name": "proof.lean", "media_type": "text/plain",
-                                     "size_bytes": len(TEXT.encode("utf-8")),
-                                     "sha256": hashlib.sha256(TEXT.encode("utf-8")).hexdigest()}}
+        self.value = _payload(MANIFEST, TEXT)
+        self.values = None
         self.calls = []
         self.after_read = None
+        self.after_manifest = {}
         self.denied = False
 
     def call_tool(self, name, args):
@@ -36,10 +53,17 @@ class InputServer:
                 raise SpawnError("not_signed_in")
             return copy.deepcopy(self.job)
         if name == "spawn_get_input":
-            assert args == {"job_id": "job", "manifest_hash": MANIFEST}
-            value = copy.deepcopy(self.value)
+            if self.values is None:
+                assert args == {"job_id": "job", "manifest_hash": MANIFEST}
+                value = copy.deepcopy(self.value)
+            else:
+                assert args["job_id"] == "job"
+                value = copy.deepcopy(self.values[args["manifest_hash"]])
             if self.after_read:
                 self.after_read()
+            hook = self.after_manifest.get(args["manifest_hash"])
+            if hook:
+                hook()
             return value
         raise AssertionError(name)
 
@@ -126,6 +150,69 @@ class SelectedInputTests(unittest.TestCase):
         self.assertEqual([], self.read()["inputs"])
         self.assertEqual([("spawn_get_job", {"job_id": "job"})], self.server.calls)
         self.assertFalse(self.cache.exists())
+
+    def test_multi_manifest_verified_inputs_are_all_cached(self):
+        self.fixture()
+        self.server.job["quote"]["input_manifest_hashes"] = [MANIFEST, MANIFEST_TWO]
+        first_payload = _payload(MANIFEST, TEXT)
+        second_payload = _payload(MANIFEST_TWO, TEXT_TWO, name="second.lean")
+        self.server.values = {MANIFEST: first_payload, MANIFEST_TWO: second_payload}
+        inputs = self.read()["inputs"]
+        self.assertEqual([MANIFEST, MANIFEST_TWO], [item["manifest_hash"] for item in inputs])
+        self.assertEqual(first_payload, json.loads(Path(inputs[0]["cache_path"]).read_text(encoding="utf-8")))
+        self.assertEqual(second_payload, json.loads(Path(inputs[1]["cache_path"]).read_text(encoding="utf-8")))
+
+    def test_multi_manifest_later_verification_failure_writes_no_cache(self):
+        self.fixture()
+        self.server.job["quote"]["input_manifest_hashes"] = [MANIFEST, MANIFEST_TWO]
+        bad = _payload(MANIFEST_TWO, TEXT_TWO, name="second.lean")
+        bad["descriptor"]["sha256"] = "f" * 64
+        self.server.values = {MANIFEST: _payload(MANIFEST, TEXT), MANIFEST_TWO: bad}
+        self.assert_refused("input_unverified")
+
+    def test_multi_manifest_later_authority_change_writes_no_cache(self):
+        self.fixture()
+        self.server.job["quote"]["input_manifest_hashes"] = [MANIFEST, MANIFEST_TWO]
+        self.server.values = {
+            MANIFEST: _payload(MANIFEST, TEXT),
+            MANIFEST_TWO: _payload(MANIFEST_TWO, TEXT_TWO, name="second.lean"),
+        }
+        self.server.after_manifest[MANIFEST_TWO] = lambda: self.server.job.__setitem__("grant_epoch", 2)
+        self.assert_refused("authority_changed")
+
+    def test_write_failure_mid_stream_preserves_existing_valid_cache_file(self):
+        self.fixture()
+        first = self.read()["inputs"][0]
+        path = Path(first["cache_path"])
+        original = path.read_text(encoding="utf-8")
+        real_fdopen = os.fdopen
+
+        class FailingStream:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return self._inner.__exit__(exc_type, exc, tb)
+
+            def write(self, data):
+                self._inner.write(data[:10])
+                raise OSError("disk full")
+
+        with mock.patch("os.fdopen", side_effect=lambda fd, *a, **kw: FailingStream(real_fdopen(fd, *a, **kw))):
+            with self.assertRaises(OSError):
+                self.read()
+        self.assertEqual(original, path.read_text(encoding="utf-8"))
+        self.assertEqual([path], list(self.cache.iterdir()))
+
+    def test_missing_o_nofollow_fails_closed_without_writing_cache(self):
+        self.fixture()
+        if hasattr(os, "O_NOFOLLOW"):
+            self.addCleanup(setattr, os, "O_NOFOLLOW", os.O_NOFOLLOW)
+            delattr(os, "O_NOFOLLOW")
+        self.assert_refused("safe_cache_write_unavailable")
 
 
 if __name__ == "__main__":
