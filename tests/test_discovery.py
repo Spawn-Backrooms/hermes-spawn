@@ -16,9 +16,17 @@ def identity():
                            "max_game_package_bytes": 2097152, "max_child_brief_bytes": 16384}}}
 
 
+def shape(spec):
+    fields = dict(item.split(":") for item in spec.split())
+    properties = {key: {"type": kind.rstrip("?")} for key, kind in fields.items()}
+    for key in properties.keys() & discovery.NESTED.keys():
+        properties[key] = shape(discovery.NESTED[key])
+    return {"type": "object", "properties": properties,
+            "required": [key for key, kind in fields.items() if not kind.endswith("?")]}
+
+
 def tools():
-    return [{"name": name, "inputSchema": {"type": "object"}}
-            for name in sorted(set().union(*discovery.GROUPS.values()))]
+    return [{"name": name, "inputSchema": shape(spec)} for name, spec in sorted(discovery.ARGUMENTS.items())]
 
 
 class Client:
@@ -87,6 +95,35 @@ class DiscoveryTests(unittest.TestCase):
         result = discovery.discover(Client([{"tools": catalog}]))
         self.assertFalse(result["ok"])
         self.assertEqual(["spawn_submit_result"], result["features"]["delivery"]["malformed"])
+
+    def test_empty_or_wrong_argument_shapes_cannot_report_ready(self):
+        for mutation in ("empty", "missing", "unexpected", "wrong_type", "nested"):
+            with self.subTest(mutation=mutation):
+                catalog = tools()
+                tool = next(t for t in catalog if t["name"] == "spawn_submit_result")
+                schema = tool["inputSchema"]
+                if mutation == "empty":
+                    tool["inputSchema"] = {"type": "object"}
+                elif mutation == "missing":
+                    del schema["properties"]["manifest_hash"]
+                elif mutation == "unexpected":
+                    schema["properties"]["other"] = {"type": "string"}
+                    schema["required"].append("other")
+                elif mutation == "wrong_type":
+                    schema["properties"]["upload_ids"] = {"type": "string"}
+                else:
+                    del schema["properties"]["envelope"]["properties"]["idempotency_key"]
+                result = discovery.discover(Client([{"tools": catalog}]))
+                self.assertFalse(result["ok"])
+                self.assertEqual(["spawn_submit_result"], result["features"]["delivery"]["malformed"])
+
+    def test_optional_fields_used_by_host_must_be_advertised(self):
+        catalog = tools()
+        tool = next(t for t in catalog if t["name"] == "spawn_list_jobs")
+        del tool["inputSchema"]["properties"]["cursor"]
+        result = discovery.discover(Client([{"tools": catalog}]))
+        self.assertFalse(result["ok"])
+        self.assertEqual(["spawn_list_jobs"], result["features"]["assigned_work"]["malformed"])
 
     def test_page_bound_and_no_effects(self):
         client = Client([{"tools": [], "nextCursor": str(i)} for i in range(discovery.MAX_PAGES)])
