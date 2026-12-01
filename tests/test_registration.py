@@ -59,6 +59,70 @@ class RegistrationTests(unittest.TestCase):
         result = json.loads(handler({"job_id": "job"}, conversation_id="chat", session_id="session"))
         self.assertEqual("approval_preflight_required", result["error"])
 
+    def test_registered_reconciliation_routes_only_bounded_originals(self):
+        from tests import test_original_reconciliation as fixture
+
+        cases = (
+            ("proposal", "request-7", "pending_proposal", "spawn_propose_job", "_create_pending_proposal"),
+            ("children", "job-123", "pending_children", "spawn_draft_child_commissions", "_create_pending_children"),
+            ("heartbeat", "job-123", "pending", "spawn_heartbeat", "_create_pending_heartbeat"),
+        )
+        # The fixture runs the real retained-state write path with a synthetic peer.
+        fixture_case = fixture.OriginalReconciliationTests()
+        rec = fixture.load("reconciliation")
+        entry_tools_jobs = entry.Jobs
+        for op, target, kind, native_action, make_pending in cases:
+            for terminal in ("APPLIED", "ORIGINAL_NO_EFFECT"):
+                with self.subTest(operation=op, terminal=terminal):
+                    server, backend, _ = getattr(fixture_case, make_pending)()
+                    original = entry.State(backend=backend).get(kind, target)
+                    self.assertIsNotNone(original)
+                    self.ctx.state = backend
+                    self.ctx.reset_mock()
+                    seen = []
+                    result_state = "UNKNOWN"
+
+                    def respond(request):
+                        seen.append(request)
+                        return fixture.make_reconciliation_response(rec, request, result_state)
+
+                    server.reconcile_handler = respond
+                    with patch.object(entry, "Jobs", side_effect=lambda **kw: entry_tools_jobs(client=server, **kw)):
+                        entry.register(self.ctx)
+                    handler = next(call.kwargs["handler"] for call in self.ctx.register_tool.call_args_list
+                                   if call.kwargs["name"] == "spawn_reconcile_pending")
+                    args = {"operation": op, "target_id": target}
+                    for bad, ctx, error in (
+                        (args, {}, "session_required"),
+                        (args, {"conversation_id": "foreign"}, "active_elsewhere"),
+                        ({**args, "original_request": {}}, {"conversation_id": "chat-a"}, "invalid_arguments"),
+                        ({**args, "approvedSealSubject": "fake"}, {"conversation_id": "chat-a"}, "invalid_arguments"),
+                    ):
+                        self.assertEqual(error, json.loads(handler(bad, **ctx))["error"])
+                    self.assertEqual([], seen)
+                    got = json.loads(handler(args, conversation_id="chat-a"))
+                    self.assertEqual("UNKNOWN", got["status"])
+                    self.assertFalse(got["cleared"])
+                    self.assertEqual(original, entry.State(backend=backend).get(kind, target))
+                    self.assertEqual("observe", seen[-1]["mode"])
+                    self.assertEqual(native_action, seen[-1]["original"]["operation"])
+                    self.assertEqual(original["arguments"], seen[-1]["original"]["original_request"])
+                    self.assertEqual(original["original_authority"], seen[-1]["original"]["original_authority"])
+
+                    terminal_args = args if terminal == "APPLIED" else {**args, "mode": "seal_if_uncommitted"}
+                    if terminal == "ORIGINAL_NO_EFFECT":
+                        result_state = "INACCESSIBLE"
+                        denied = json.loads(handler(terminal_args, conversation_id="chat-a"))
+                        self.assertFalse(denied["cleared"])
+                        self.assertEqual(original, entry.State(backend=backend).get(kind, target))
+                    result_state = terminal
+                    got = json.loads(handler(terminal_args, conversation_id="chat-a"))
+                    self.assertTrue(got["cleared"])
+                    self.assertEqual(terminal, got["status"])
+                    self.assertEqual(terminal_args.get("mode", "observe"), seen[-1]["mode"])
+                    self.assertIsNone(entry.State(backend=backend).get(kind, target))
+                    self.ctx.on_unload.call_args.args[0]()
+
     def test_slash_connect_is_read_only_guidance(self):
         entry.register(self.ctx)
         slash = self.ctx.register_command.call_args.args[1]

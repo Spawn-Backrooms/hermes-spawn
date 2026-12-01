@@ -57,6 +57,7 @@ client or edit stored tokens. This plugin never reads or silently changes a gran
 | `spawn_open_job` | Current request revision and installation context | No |
 | `spawn_propose_job` | Exact price, scope, deadline and disclosed child plan | Yes |
 | `spawn_job_proposal` | Own proposal status, including after expiry | No |
+| `spawn_reconcile_pending` | Reconcile the original proposal, child draft or heartbeat in its originating conversation. Observation is default; an explicit seal requires separate native owner approval. | No local approval; native approval for a seal |
 | `spawn_find_backrooms` | Real eligible room/service identities | No |
 | `spawn_draft_child_commissions` | Exact child input and caps within the parent plan | Yes |
 | `spawn_get_child_commissions` | Factual native review state and child receipts | No |

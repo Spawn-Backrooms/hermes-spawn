@@ -17,7 +17,7 @@ class Tools:
         def run(args, **kwargs):
             try:
                 validate(args, SCHEMAS[name]["parameters"])
-                conversation = conversation_key(kwargs, required=name in WRITES)
+                conversation = conversation_key(kwargs, required=name in WRITES or name == "spawn_reconcile_pending")
                 approved = self.hooks.consume_preflight(name, args, conversation) if name in GATED else None
                 if name == "spawn_status":
                     result = self.jobs.status()
@@ -27,6 +27,13 @@ class Tools:
                     result = self.jobs.proposals.detail(args["request_id"])
                 elif name == "spawn_job_proposal":
                     result = self.jobs.proposals.status(args["request_id"], args["proposal_id"])
+                elif name == "spawn_reconcile_pending":
+                    recover = {
+                        "proposal": self.jobs.proposals.reconcile_pending_proposal,
+                        "children": self.jobs.commissions.reconcile_pending_children,
+                        "heartbeat": self.jobs.reconcile_pending_heartbeat,
+                    }[args["operation"]]
+                    result = recover(args["target_id"], conversation, mode=args.get("mode", "observe"))
                 elif name == "spawn_propose_job":
                     result = self.jobs.proposals.propose(args, conversation, approved)
                 elif name == "spawn_find_backrooms":

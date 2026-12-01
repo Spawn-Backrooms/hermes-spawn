@@ -54,6 +54,7 @@ provides_tools:
   - spawn_open_job
   - spawn_propose_job
   - spawn_job_proposal
+  - spawn_reconcile_pending
   - spawn_find_backrooms
   - spawn_draft_child_commissions
   - spawn_get_child_commissions
