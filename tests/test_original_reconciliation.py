@@ -453,7 +453,8 @@ class OriginalReconciliationTests(unittest.TestCase):
     def test_heartbeat_captures_authority_and_reconciles_all_dispositions(self):
         rec = load("reconciliation")
         cases = (
-            ("ORIGINAL_NO_EFFECT", "running", True, True),
+            ("ORIGINAL_NO_EFFECT", "running", True, False),
+            ("ORIGINAL_NO_EFFECT", "cancelled", True, True),
             ("APPLIED", "running", True, False),
             ("APPLIED", "cancelled", True, True),
             ("UNKNOWN", "running", False, False),
@@ -467,6 +468,7 @@ class OriginalReconciliationTests(unittest.TestCase):
 
                 captured = copy.deepcopy(server.authority)
                 server.authority["grant_epoch"] += 2
+                server.job["state"]["execution"] = execution
                 seen = []
                 def handle(req):
                     seen.append(req)
@@ -502,6 +504,119 @@ class OriginalReconciliationTests(unittest.TestCase):
                     self.assertIsNotNone(restarted.state.get("active", "chat-a"))
                     self.assertEqual("chat-a", restarted.state.get("job_owner", "job-123"))
                     self.assertEqual([], restarted.keeper.stopped)
+
+                if disposition == "ORIGINAL_NO_EFFECT" and execution == "running":
+                    server.authority = copy.deepcopy(captured)
+                    progressed = restarted.progress(
+                        {"job_id": "job-123", "message": "still working", "waiting_for_input": False},
+                        "chat-a",
+                    )
+                    self.assertIn("receipt", progressed)
+                    self.assertEqual("chat-a", restarted.state.get("job_owner", "job-123"))
+                    self.assertIsNotNone(restarted.state.get("active", "chat-a"))
+
+    def test_extract_original_authority_rejects_mismatches_and_callers_propagate(self):
+        rec = load("reconciliation")
+        with self.assertRaises(SpawnError) as caught:
+            rec.extract_original_authority(AUTH, expected_installation_id="other-install", expected_grant_epoch=2)
+        self.assertEqual("authority_changed", caught.exception.code)
+
+        with self.assertRaises(SpawnError) as caught:
+            rec.extract_original_authority(AUTH, expected_installation_id="install", expected_grant_epoch=99)
+        self.assertEqual("authority_changed", caught.exception.code)
+
+        with self.assertRaises(SpawnError) as caught:
+            rec.extract_original_authority({"installation_id": "other-install"}, expected_installation_id="install")
+        self.assertEqual("authority_changed", caught.exception.code)
+
+        with self.assertRaises(SpawnError) as caught:
+            rec.extract_original_authority({"grant_epoch": 99}, expected_grant_epoch=2)
+        self.assertEqual("authority_changed", caught.exception.code)
+
+        self.assertIsNone(rec.extract_original_authority({"installation_id": "install", "grant_epoch": 2},
+                                                         expected_installation_id="install", expected_grant_epoch=2))
+        self.assertIsNone(rec.extract_original_authority({}, expected_installation_id="install", expected_grant_epoch=2))
+
+        for field, bad_value in (("installation_id", "install-other"), ("grant_epoch", 999)):
+            with self.subTest(caller="heartbeat", field=field):
+                server = ReconcilingChildServer()
+                jobs = Jobs(client=server, state=State(backend=MemoryBackend()))
+                jobs.accept({"job_id": "job-123"}, "chat-a", terms(server.job))
+                server.authority[field] = bad_value
+                before_heartbeats = sum(name == "spawn_heartbeat" for name, _ in server.calls)
+                with self.assertRaises(SpawnError) as caught:
+                    jobs.heartbeat("job-123", "chat-a")
+                self.assertEqual("authority_changed", caught.exception.code)
+                self.assertIsNone(jobs.state.get("pending", "job-123"))
+                self.assertEqual(before_heartbeats, sum(name == "spawn_heartbeat" for name, _ in server.calls))
+
+            with self.subTest(caller="commissions", field=field):
+                server = ReconcilingChildServer()
+                jobs = Jobs(client=server, state=State(backend=MemoryBackend()))
+                jobs.accept({"job_id": "job-123"}, "chat-a", terms(server.job))
+                jobs.commissions.discover({"required_capabilities": ["coding.diff_review"]})
+                args = child_args()
+                approved, _ = jobs.commissions.approval(args, "chat-a")
+                orig_call = server.call_tool
+                identity_calls = {"count": 0}
+                def call_with_late_drift(name, arguments=None):
+                    if name == "spawn_identity":
+                        identity_calls["count"] += 1
+                        if identity_calls["count"] >= 2:
+                            res = orig_call(name, arguments)
+                            res[field] = bad_value
+                            return res
+                    return orig_call(name, arguments)
+                server.call_tool = call_with_late_drift
+                before_drafts = len(server.child_writes())
+                with self.assertRaises(SpawnError) as caught:
+                    jobs.commissions.draft(args, "chat-a", approved)
+                self.assertEqual("authority_changed", caught.exception.code)
+                self.assertIsNone(jobs.state.get("pending_children", "job-123"))
+                self.assertEqual(before_drafts, len(server.child_writes()))
+
+    def test_unhashable_fields_and_lone_surrogates_fail_closed(self):
+        rec = load("reconciliation")
+        req = rec.build_reconciliation_request("spawn_heartbeat", AUTH, S1_ARGS["spawn_heartbeat"], mode="observe")
+
+        with self.assertRaises(SpawnError) as caught:
+            rec.build_reconciliation_request(["spawn_heartbeat"], AUTH, S1_ARGS["spawn_heartbeat"], mode="observe")
+        self.assertEqual("invalid_arguments", caught.exception.code)
+
+        with self.assertRaises(SpawnError) as caught:
+            rec.build_reconciliation_request("spawn_heartbeat", AUTH, S1_ARGS["spawn_heartbeat"], mode=["observe"])
+        self.assertEqual("invalid_arguments", caught.exception.code)
+
+        for bad_req in (
+            {**req, "mode": ["observe"]},
+            {**req, "original": {**req["original"], "operation": ["spawn_heartbeat"]}},
+        ):
+            with self.assertRaises(SpawnError) as caught:
+                rec.expected_binding(bad_req)
+            self.assertEqual("reconciliation_unverified", caught.exception.code)
+            self.assertTrue(caught.exception.uncertain)
+
+        bad_unknown = make_reconciliation_response(rec, req, "UNKNOWN")
+        bad_unknown["reason"] = ["NO_FINAL_EVIDENCE"]
+        with self.assertRaises(SpawnError) as caught:
+            rec.verify_reconciliation_response(req, bad_unknown)
+        self.assertEqual("reconciliation_unverified", caught.exception.code)
+        self.assertTrue(caught.exception.uncertain)
+
+        for field, val in (("execution", ["running"]), ("review", ["awaiting_submission"]), ("funding", ["held"])):
+            bad_applied = make_reconciliation_response(rec, req, "APPLIED")
+            bad_applied["receipt"]["command_receipt"][field] = val
+            with self.assertRaises(SpawnError) as caught:
+                rec.verify_reconciliation_response(req, bad_applied)
+            self.assertEqual("reconciliation_unverified", caught.exception.code)
+            self.assertTrue(caught.exception.uncertain)
+
+        surrogate_applied = make_reconciliation_response(rec, req, "APPLIED")
+        surrogate_applied["receipt"]["command_receipt"]["receipt_ids"] = ["\ud800"]
+        with self.assertRaises(SpawnError) as caught:
+            rec.verify_reconciliation_response(req, surrogate_applied)
+        self.assertEqual("reconciliation_unverified", caught.exception.code)
+        self.assertTrue(caught.exception.uncertain)
 
     def test_heartbeat_unverified_and_legacy_fail_closed(self):
         rec = load("reconciliation")
