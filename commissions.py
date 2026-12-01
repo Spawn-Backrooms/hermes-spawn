@@ -6,6 +6,7 @@ import time
 
 from .envelopes import digest, envelope, hash_value, identifier, integer, terms
 from .proposals import due, usdc
+from .reconciliation import extract_original_authority, reconcile_original, validate_original_authority
 from .schemas import MICRO_USDC, NATIVE_HASH, validate
 from .spawn_client import SIGN_IN, SpawnError
 
@@ -169,8 +170,17 @@ class Commissions:
                 arguments = {"job_id": args["job_id"], "accepted_terms_hash": pins["accepted_terms_hash"],
                              "plan_hash": pins["plan_hash"], "lease_generation": job["lease_generation"],
                              "envelope": envelope(job, "draft_children", {"children": children, "plan_hash": pins["plan_hash"]}), "children": children}
-                self.state.set("pending_children", args["job_id"], {"conversation": conversation, "intent": digest(args), "pins": pins, "arguments": arguments,
-                                                                     "plan": copy.deepcopy(job["child_commission_plan"])})
+                identity = self.jobs.client.call_tool("spawn_identity")
+                original_authority = extract_original_authority(
+                    identity,
+                    expected_installation_id=job["installation_id"],
+                    expected_grant_epoch=job["grant_epoch"],
+                )
+                pending_record = {"conversation": conversation, "intent": digest(args), "pins": pins, "arguments": arguments,
+                                  "plan": copy.deepcopy(job["child_commission_plan"])}
+                if original_authority is not None:
+                    pending_record["original_authority"] = original_authority
+                self.state.set("pending_children", args["job_id"], pending_record)
             try:
                 result = self._call("spawn_draft_child_commissions", arguments)
                 try:
@@ -197,3 +207,21 @@ class Commissions:
         if result.get("job_id") != job_id or result.get("draft_id") != draft_id or result.get("installation_id") != job["installation_id"]:
             raise SpawnError("invalid_result", "SPAWN returned a different child draft.")
         return result
+
+    def reconcile_pending_children(self, job_id, conversation, mode="observe"):
+        identifier(job_id)
+        with self.state.for_job(job_id):
+            pending = self.state.get("pending_children", job_id)
+            if not pending:
+                raise SpawnError("no_pending_children", "There is no unresolved child draft for this job.")
+            if pending.get("conversation") != conversation:
+                raise SpawnError("active_elsewhere", "Reconcile this unresolved child draft from its original conversation.")
+            original_authority = validate_original_authority(pending.get("original_authority"))
+            result = reconcile_original(self.jobs.client, "spawn_draft_child_commissions", original_authority, pending["arguments"], mode=mode)
+            if result["status"] == "ORIGINAL_NO_EFFECT":
+                self.state.set("pending_children", job_id, None)
+                return {"status": "ORIGINAL_NO_EFFECT", "cleared": True, "fence": result["fence"], "reconciliation": result}
+            if result["status"] == "APPLIED":
+                self.state.set("pending_children", job_id, None)
+                return {"status": "APPLIED", "cleared": True, "receipt": result["receipt"], "reconciliation": result}
+            return {"status": result["status"], "cleared": False, "reason": result["reason"], "reconciliation": result}
