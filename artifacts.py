@@ -1,6 +1,31 @@
 """Exact artifact authority and canonical manifests at the server boundary."""
+import hashlib
+
 from .envelopes import digest, hash_value, identifier
+from .schemas import FILE, validate
 from .spawn_client import SpawnError
+
+
+def verify_selected_input(value, manifest):
+    """Check the selected response and its text bytes, not native read authority."""
+    try:
+        if not isinstance(value, dict) or set(value) != {"manifest_hash", "descriptor", "text"} or value["manifest_hash"] != manifest:
+            raise ValueError("selection")
+        descriptor, text = value["descriptor"], value["text"]
+        if not isinstance(descriptor, dict) or set(descriptor) != {"name", "media_type", "size_bytes", "sha256"}:
+            raise ValueError("descriptor")
+        validate(descriptor["name"], FILE["properties"]["name"])
+        if descriptor["media_type"] not in ("text/plain", "text/markdown", "application/json"):
+            raise ValueError("media type")
+        size = descriptor["size_bytes"]
+        if type(size) is not int or not 0 < size <= 5 * 1024 * 1024 or not isinstance(text, str) or len(text) > size:
+            raise ValueError("size")
+        raw = text.encode("utf-8")
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != hash_value(descriptor["sha256"]):
+            raise ValueError("bytes")
+        return value
+    except (TypeError, ValueError, UnicodeError, SpawnError):
+        raise SpawnError("input_unverified", "SPAWN did not confirm the selected input's exact UTF-8 bytes. Do not use this input.") from None
 
 
 def release_failed_delivery(state, kind, job_id, error, *, recovering):
