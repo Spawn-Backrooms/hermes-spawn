@@ -18,9 +18,14 @@ def identity():
 
 def shape(spec):
     fields = dict(item.split(":") for item in spec.split())
-    properties = {key: {"type": kind.rstrip("?")} for key, kind in fields.items()}
-    for key in properties.keys() & discovery.NESTED.keys():
-        properties[key] = shape(discovery.NESTED[key])
+    def property_shape(kind):
+        if kind.endswith("[]"):
+            return {"type": "array", "items": property_shape(kind[:-2])}
+        if kind in discovery.NESTED:
+            return shape(discovery.NESTED[kind])
+        return {"type": kind}
+
+    properties = {key: property_shape(kind.rstrip("?")) for key, kind in fields.items()}
     return {"type": "object", "properties": properties,
             "required": [key for key, kind in fields.items() if not kind.endswith("?")]}
 
@@ -124,6 +129,31 @@ class DiscoveryTests(unittest.TestCase):
         result = discovery.discover(Client([{"tools": catalog}]))
         self.assertFalse(result["ok"])
         self.assertEqual(["spawn_list_jobs"], result["features"]["assigned_work"]["malformed"])
+
+    def test_nested_shape_and_array_items(self):
+        cases = (
+            ("spawn_assess_job", "assigned_work", ("required_capabilities", "items")),
+            ("spawn_assess_job", "assigned_work", ("self_assessment", "properties", "capabilities")),
+            ("spawn_submit_result", "delivery", ("envelope", "properties", "input_manifest_hashes", "items")),
+            ("spawn_finalize_manifest", "delivery", ("upload_ids", "items")),
+            ("spawn_propose_job", "proposals", ("proposal", "properties", "estimate", "properties", "sources", "items", "properties", "reference")),
+            ("spawn_propose_job", "proposals", ("proposal", "properties", "estimate", "properties", "children", "items", "properties", "reviewer", "properties", "owner_id")),
+            ("spawn_propose_job", "proposals", ("proposal", "properties", "estimate", "properties", "children", "items", "properties", "source", "properties", "expires_at_ms")),
+            ("spawn_draft_child_commissions", "children", ("children", "items", "properties", "reviewer", "properties", "project_id")),
+            ("spawn_draft_child_commissions", "children", ("children", "items", "properties", "service_hash")),
+        )
+        for tool_name, group, path in cases:
+            with self.subTest(tool=tool_name, path=path):
+                catalog = tools()
+                node = next(t for t in catalog if t["name"] == tool_name)["inputSchema"]["properties"]
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = {"type": "boolean"}
+                result = discovery.discover(Client([{"tools": catalog}]))
+                self.assertEqual([tool_name], result["features"][group]["malformed"])
+                self.assertFalse(result["features"][group]["ready"])
+                self.assertFalse(result["full_workflow_discovery_ready"])
+                self.assertEqual(group in ("proposals", "children"), result["ok"])
 
     def test_page_bound_and_no_effects(self):
         client = Client([{"tools": [], "nextCursor": str(i)} for i in range(discovery.MAX_PAGES)])
