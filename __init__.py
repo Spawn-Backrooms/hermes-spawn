@@ -8,6 +8,7 @@ from .lease import LeaseKeeper
 from .schemas import SCHEMAS
 from .state import State
 from .tools import Tools
+from .unattended_review import register_reviewer
 
 
 def register(ctx):
@@ -18,6 +19,7 @@ def register(ctx):
     jobs.keeper = keeper
     for name, schema in SCHEMAS.items():
         ctx.register_tool(name=name, toolset="spawn-backrooms", schema=schema, handler=tools.handler(name))
+    register_reviewer(ctx, jobs.client)
     ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
     ctx.register_hook("pre_llm_call", hooks.pre_llm_call)
     commands = Commands(jobs, tools)

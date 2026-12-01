@@ -66,5 +66,35 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("Use /spawn", slash("accept job", session_id="session"))
 
 
+    def test_invalid_unattended_policy_does_not_change_registration(self):
+        self.ctx.get_config.side_effect = lambda key, default=None: {} if key == "unattended_engineering_review" else default
+        entry.register(self.ctx)
+        self.assertEqual(set(entry.SCHEMAS), {call.kwargs["name"] for call in self.ctx.register_tool.call_args_list})
+
+    def test_exact_profile_registers_only_narrow_review_tools_offline(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from tests.test_unattended_review import Service
+        fixture = Service()
+        fixture.policy["expires_at_ms"] = time.time_ns() // 1_000_000 + 60_000
+        self.ctx.profile_name = fixture.profile
+        self.ctx.get_config.side_effect = lambda key, default=None: fixture.policy if key == "unattended_engineering_review" else default
+        with tempfile.TemporaryDirectory() as directory:
+            self.ctx.state.data_dir = Path(directory)
+            with patch.object(entry.Jobs, "snapshot", side_effect=AssertionError("No network at registration")):
+                entry.register(self.ctx)
+            registered = {call.kwargs["name"]: call.kwargs["handler"] for call in self.ctx.register_tool.call_args_list}
+            extra = {"spawn_accept_preapproved_review", "spawn_renew_preapproved_review", "spawn_submit_preapproved_review"}
+            self.assertEqual(set(entry.SCHEMAS) | extra, set(registered))
+            self.assertEqual([], list(Path(directory).iterdir()))
+            self.ctx.profile_name = "different-profile"
+            with patch.object(entry.unattended_review.Reviewer, "_lease", side_effect=AssertionError("Profile changed")), patch.object(entry.unattended_review.Reviewer, "_same", side_effect=AssertionError("Profile changed")):
+                result = json.loads(registered["spawn_accept_preapproved_review"]({"assignment_id": fixture.aid}))
+            self.assertFalse(result["ok"])
+            self.assertEqual([], list(Path(directory).iterdir()))
+            self.assertTrue("spawn_accept" in entry.SCHEMAS)
+
+
 if __name__ == "__main__":
     unittest.main()
