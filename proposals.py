@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 
 from .envelopes import digest, hash_value, identifier, integer, stable_key
+from .reconciliation import extract_original_authority, reconcile_original, validate_original_authority
 from .spawn_client import SIGN_IN, SpawnError
 
 
@@ -59,6 +60,13 @@ class Proposals:
                 "installation_id": identifier(identity.get("installation_id")),
                 "grant_epoch": integer(identity.get("grant_epoch"))}
         record = {"request": request, "pins": pins}
+        original_authority = extract_original_authority(
+            identity,
+            expected_installation_id=pins["installation_id"],
+            expected_grant_epoch=pins["grant_epoch"],
+        )
+        if original_authority is not None:
+            record["original_authority"] = original_authority
         self.state.set("open_request", request_id, record)
         return record
 
@@ -168,7 +176,10 @@ class Proposals:
                 arguments = {"request_id": args["request_id"], "request_revision": pins["request_revision"],
                              "request_hash": pins["request_hash"], "proposal": proposal,
                              "idempotency_key": stable_key(pins["installation_id"], pins["grant_epoch"], args["request_id"], pins["request_revision"], "propose", proposal)}
-                self.state.set("pending_proposal", args["request_id"], {"conversation": conversation, "intent": digest(args), "pins": pins, "arguments": arguments})
+                pending_record = {"conversation": conversation, "intent": digest(args), "pins": pins, "arguments": arguments}
+                if record.get("original_authority") is not None:
+                    pending_record["original_authority"] = copy.deepcopy(record["original_authority"])
+                self.state.set("pending_proposal", args["request_id"], pending_record)
             try:
                 result = self._call("spawn_propose_job", arguments)
                 try:
@@ -187,3 +198,21 @@ class Proposals:
                 raise
             self.state.set("pending_proposal", args["request_id"], None)
             return result
+
+    def reconcile_pending_proposal(self, request_id, conversation, mode="observe"):
+        identifier(request_id)
+        with self.state.for_job("proposal:" + request_id):
+            pending = self.state.get("pending_proposal", request_id)
+            if not pending:
+                raise SpawnError("no_pending_proposal", "There is no unresolved proposal for this request.")
+            if pending.get("conversation") != conversation:
+                raise SpawnError("active_elsewhere", "Reconcile this unresolved proposal from its original conversation.")
+            original_authority = validate_original_authority(pending.get("original_authority"))
+            result = reconcile_original(self.client, "spawn_propose_job", original_authority, pending["arguments"], mode=mode)
+            if result["status"] == "ORIGINAL_NO_EFFECT":
+                self.state.set("pending_proposal", request_id, None)
+                return {"status": "ORIGINAL_NO_EFFECT", "cleared": True, "fence": result["fence"], "reconciliation": result}
+            if result["status"] == "APPLIED":
+                self.state.set("pending_proposal", request_id, None)
+                return {"status": "APPLIED", "cleared": True, "receipt": result["receipt"], "reconciliation": result}
+            return {"status": result["status"], "cleared": False, "reason": result["reason"], "reconciliation": result}

@@ -1,6 +1,7 @@
 """Bounded work flows around SPAWN's immutable pins and current authority."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from .files import read_workspace_text
 from .file_delivery import FileDelivery
 from .proposals import Proposals
 from .packages import Packages
+from .reconciliation import extract_original_authority, reconcile_original, validate_original_authority
 from .schemas import FILE, validate
 from .spawn_client import SpawnClient, SpawnError
 from .state import State
@@ -109,7 +111,7 @@ class Jobs:
             result["inputs"].append({"manifest_hash": manifest, "preview": preview, "truncated": len(preview) < len(text), "cache_path": str(path)})
         return result
 
-    def _command(self, job, action, extras=None):
+    def _command(self, job, action, extras=None, *, original_authority=None):
         """Uncertain calls keep their exact request on disk; never mint a fresh retry."""
         extras = extras or {}
         job_id = job["job_id"]
@@ -129,6 +131,8 @@ class Jobs:
         else:
             arguments = command_args(job, action, extras)
             pending = {"intent": intent, "arguments": arguments, "terms": terms(job)}
+            if original_authority is not None:
+                pending["original_authority"] = copy.deepcopy(original_authority)
             if action in {"accept", "resume"}:
                 pending["expected_generation"] = integer(job["lease_generation"]) + 1
             self.state.set("pending", job_id, pending)
@@ -250,10 +254,57 @@ class Jobs:
                 return job
             if background and self.background_stopped:
                 raise SpawnError("plugin_unloaded", "Lease renewal stopped because the plugin was unloaded.")
-            self._command(job, "heartbeat")
+            original_authority = None
+            if not pending:
+                try:
+                    identity = self.client.call_tool("spawn_identity")
+                except (KeyError, TypeError):
+                    identity = None
+                original_authority = extract_original_authority(
+                    identity,
+                    expected_installation_id=job["installation_id"],
+                    expected_grant_epoch=job["grant_epoch"],
+                )
+            self._command(job, "heartbeat", original_authority=original_authority)
             job = self.snapshot(job_id)
             self.remember_active(conversation, job)
             return job
+
+    def reconcile_pending_heartbeat(self, job_id, conversation, mode="observe"):
+        identifier(job_id)
+        with self.state.for_job(job_id):
+            if self.state.get("job_owner", job_id) != conversation:
+                raise SpawnError("active_elsewhere", "Reconcile this unresolved heartbeat from the conversation that owns this job.")
+            pending = self.state.get("pending", job_id)
+            if not pending:
+                raise SpawnError("no_pending_heartbeat", "There is no unresolved heartbeat for this job.")
+            if pending.get("intent") != digest(["heartbeat", {}]):
+                raise SpawnError("pending_outcome", "The pending action for this job is not a heartbeat.")
+            original_authority = validate_original_authority(pending.get("original_authority"))
+            result = reconcile_original(self.client, "spawn_heartbeat", original_authority, pending["arguments"], mode=mode)
+            if result["status"] == "ORIGINAL_NO_EFFECT":
+                self.state.set("pending", job_id, None)
+                if self.keeper:
+                    self.keeper.stop(job_id)
+                active = self.state.get("active", conversation)
+                if active and active.get("job_id") == job_id:
+                    self.state.set("active", conversation, None)
+                self.state.set("job_owner", job_id, None)
+                self.notify(job_id)
+                return {"status": "ORIGINAL_NO_EFFECT", "cleared": True, "released_job": True, "fence": result["fence"], "reconciliation": result}
+            if result["status"] == "APPLIED":
+                self.state.set("pending", job_id, None)
+                terminal = result["receipt"]["command_receipt"]["execution"] in TERMINAL
+                if terminal:
+                    if self.keeper:
+                        self.keeper.stop(job_id)
+                    active = self.state.get("active", conversation)
+                    if active and active.get("job_id") == job_id:
+                        self.state.set("active", conversation, None)
+                    self.state.set("job_owner", job_id, None)
+                self.notify(job_id)
+                return {"status": "APPLIED", "cleared": True, "released_job": terminal, "receipt": result["receipt"], "reconciliation": result}
+            return {"status": result["status"], "cleared": False, "released_job": False, "reason": result["reason"], "reconciliation": result}
 
     def progress(self, args, conversation):
         job_id = args["job_id"]
