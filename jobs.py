@@ -284,14 +284,17 @@ class Jobs:
             result = reconcile_original(self.client, "spawn_heartbeat", original_authority, pending["arguments"], mode=mode)
             if result["status"] == "ORIGINAL_NO_EFFECT":
                 self.state.set("pending", job_id, None)
-                if self.keeper:
-                    self.keeper.stop(job_id)
-                active = self.state.get("active", conversation)
-                if active and active.get("job_id") == job_id:
-                    self.state.set("active", conversation, None)
-                self.state.set("job_owner", job_id, None)
+                job = self.snapshot(job_id)
+                released = job.get("state", {}).get("execution") in TERMINAL
+                if released:
+                    if self.keeper:
+                        self.keeper.stop(job_id)
+                    active = self.state.get("active", conversation)
+                    if active and active.get("job_id") == job_id:
+                        self.state.set("active", conversation, None)
+                    self.state.set("job_owner", job_id, None)
                 self.notify(job_id)
-                return {"status": "ORIGINAL_NO_EFFECT", "cleared": True, "released_job": True, "fence": result["fence"], "reconciliation": result}
+                return {"status": "ORIGINAL_NO_EFFECT", "cleared": True, "released_job": released, "fence": result["fence"], "reconciliation": result}
             if result["status"] == "APPLIED":
                 self.state.set("pending", job_id, None)
                 terminal = result["receipt"]["command_receipt"]["execution"] in TERMINAL

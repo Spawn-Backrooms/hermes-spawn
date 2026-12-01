@@ -93,15 +93,16 @@ def extract_original_authority(identity, *, expected_installation_id=None, expec
     """Extract the 7-field original_authority snapshot from authenticated spawn_identity."""
     if type(identity) is not dict:
         return None
+    if expected_installation_id is not None and "installation_id" in identity and identity["installation_id"] != expected_installation_id:
+        raise SpawnError("authority_changed", "SPAWN identity installation changed before dispatch. Read the job again.")
+    if expected_grant_epoch is not None and "grant_epoch" in identity and (
+            type(identity["grant_epoch"]) is bool or identity["grant_epoch"] != expected_grant_epoch):
+        raise SpawnError("authority_changed", "SPAWN grant epoch changed before dispatch. Read the job again.")
     for field in AUTHORITY_ID_FIELDS:
         if not _is_id(identity.get(field)):
             return None
     grant_epoch = identity.get("grant_epoch")
     if not _is_uint(grant_epoch):
-        return None
-    if expected_installation_id is not None and identity["installation_id"] != expected_installation_id:
-        return None
-    if expected_grant_epoch is not None and grant_epoch != expected_grant_epoch:
         return None
     if "room_policy_revision" in identity:
         room_policy_revision = identity["room_policy_revision"]
@@ -175,9 +176,9 @@ def _extract_target_and_key(operation, original_request):
 
 
 def build_reconciliation_request(operation, original_authority, original_request, *, mode="observe"):
-    if operation not in OPERATIONS:
+    if type(operation) is not str or operation not in OPERATIONS:
         raise SpawnError("invalid_arguments", "Unsupported reconciliation operation.")
-    if mode not in MODES:
+    if type(mode) is not str or mode not in MODES:
         raise SpawnError("invalid_arguments", "Reconciliation mode must be observe or seal_if_uncommitted.")
     authority = validate_original_authority(original_authority)
     _extract_target_and_key(operation, original_request)
@@ -197,19 +198,19 @@ def build_reconciliation_request(operation, original_authority, original_request
 def expected_binding(request):
     if type(request) is not dict or set(request.keys()) != {"schema_version", "mode", "original", "subject_sha256"}:
         raise SpawnError("reconciliation_unverified", "Reconciliation request envelope is invalid.", uncertain=True)
-    if request["schema_version"] != ORIGINAL_RECONCILIATION_VERSION or request["mode"] not in MODES:
+    if request["schema_version"] != ORIGINAL_RECONCILIATION_VERSION or type(request["mode"]) is not str or request["mode"] not in MODES:
         raise SpawnError("reconciliation_unverified", "Reconciliation request schema version or mode is invalid.", uncertain=True)
     original = request["original"]
     if type(original) is not dict or set(original.keys()) != {"operation", "original_authority", "original_request"}:
         raise SpawnError("reconciliation_unverified", "Reconciliation subject is invalid.", uncertain=True)
     operation = original["operation"]
-    if operation not in OPERATIONS:
+    if type(operation) is not str or operation not in OPERATIONS:
         raise SpawnError("reconciliation_unverified", "Reconciliation operation is unsupported.", uncertain=True)
     authority = validate_original_authority(original["original_authority"])
     try:
         target_id, idempotency_key = _extract_target_and_key(operation, original["original_request"])
         sha = subject_sha256(original)
-    except SpawnError:
+    except (SpawnError, TypeError, ValueError, UnicodeEncodeError):
         raise SpawnError("reconciliation_unverified", "Reconciliation subject cannot be hashed.", uncertain=True) from None
     if not _is_hex64(request["subject_sha256"]) or request["subject_sha256"] != sha:
         raise SpawnError("reconciliation_unverified", "Reconciliation subject digest mismatch.", uncertain=True)
@@ -262,13 +263,13 @@ def verify_reconciliation_response(request, response):
         actual_binding = {field: response[field] for field in BINDING_FIELDS}
         if canonical_json(actual_binding) != canonical_json(binding):
             _unverified("SPAWN reconciliation response did not match the original request binding.")
-    except SpawnError as exc:
-        if exc.code == "reconciliation_unverified":
+    except (SpawnError, TypeError, ValueError, UnicodeEncodeError) as exc:
+        if isinstance(exc, SpawnError) and exc.code == "reconciliation_unverified":
             raise
         _unverified("SPAWN reconciliation binding could not be canonicalized.")
 
     if status == "UNKNOWN":
-        if response["reason"] not in UNKNOWN_REASONS:
+        if type(response["reason"]) is not str or response["reason"] not in UNKNOWN_REASONS:
             _unverified("SPAWN returned an invalid UNKNOWN reconciliation reason.")
     elif status == "INACCESSIBLE":
         if response["reason"] != "CURRENT_AUTHORITY_REQUIRED":
@@ -282,12 +283,15 @@ def verify_reconciliation_response(request, response):
         expected_seal_id = "original_no_effect_" + binding["subject_sha256"]
         if not (type(fence["seal_id"]) is str and _SEAL_ID_RE.fullmatch(fence["seal_id"]) and fence["seal_id"] == expected_seal_id):
             _unverified("SPAWN returned a mismatched ORIGINAL_NO_EFFECT seal_id.")
-        expected_seal_sha = canonical_digest({
-            "schema_version": ORIGINAL_RECONCILIATION_VERSION,
-            "subject_sha256": binding["subject_sha256"],
-            "seal_id": fence["seal_id"],
-            "sealed_at_ms": fence["sealed_at_ms"],
-        })
+        try:
+            expected_seal_sha = canonical_digest({
+                "schema_version": ORIGINAL_RECONCILIATION_VERSION,
+                "subject_sha256": binding["subject_sha256"],
+                "seal_id": fence["seal_id"],
+                "sealed_at_ms": fence["sealed_at_ms"],
+            })
+        except (SpawnError, TypeError, ValueError, UnicodeEncodeError):
+            _unverified("SPAWN returned an uncanonicalizable ORIGINAL_NO_EFFECT fence.")
         if not _is_hex64(fence["seal_sha256"]) or fence["seal_sha256"] != expected_seal_sha:
             _unverified("SPAWN returned a mismatched ORIGINAL_NO_EFFECT seal_sha256.")
     else:
@@ -295,7 +299,10 @@ def verify_reconciliation_response(request, response):
         if type(receipt) is not dict:
             _unverified("SPAWN returned an invalid APPLIED receipt.")
         operation = binding["operation"]
-        exp_id = expected_receipt_id(request, binding)
+        try:
+            exp_id = expected_receipt_id(request, binding)
+        except (SpawnError, TypeError, ValueError, UnicodeEncodeError):
+            _unverified("SPAWN reconciliation receipt identity could not be canonicalized.")
         if operation == "spawn_propose_job":
             if set(receipt.keys()) != {"kind", "proposal_id", "proposal_hash", "receipt_sha256"}:
                 _unverified("SPAWN returned an invalid proposal receipt shape.")
@@ -319,12 +326,17 @@ def verify_reconciliation_response(request, response):
                 _unverified("SPAWN returned an invalid heartbeat command_receipt.")
             if (type(cmd["command_id"]) is not str or not _COMMAND_ID_RE.fullmatch(cmd["command_id"]) or
                     cmd["command_id"] != exp_id or not _is_uint(cmd["revision"]) or
-                    cmd["execution"] not in EXECUTION_STATES or cmd["review"] not in REVIEW_STATES or
-                    cmd["funding"] not in FUNDING_STATES or
+                    type(cmd["execution"]) is not str or cmd["execution"] not in EXECUTION_STATES or
+                    type(cmd["review"]) is not str or cmd["review"] not in REVIEW_STATES or
+                    type(cmd["funding"]) is not str or cmd["funding"] not in FUNDING_STATES or
                     type(cmd["receipt_ids"]) is not list or not all(type(x) is str for x in cmd["receipt_ids"]) or
                     type(cmd["allowed_next_actions"]) is not list or not all(type(x) is str for x in cmd["allowed_next_actions"])):
                 _unverified("SPAWN returned a mismatched heartbeat command_receipt.")
-            if not _is_hex64(receipt["receipt_sha256"]) or receipt["receipt_sha256"] != canonical_digest(cmd):
+            try:
+                expected_receipt_sha = canonical_digest(cmd)
+            except (SpawnError, TypeError, ValueError, UnicodeEncodeError):
+                _unverified("SPAWN returned an uncanonicalizable heartbeat command_receipt.")
+            if not _is_hex64(receipt["receipt_sha256"]) or receipt["receipt_sha256"] != expected_receipt_sha:
                 _unverified("SPAWN returned a mismatched heartbeat receipt_sha256.")
 
     return copy.deepcopy(response)
