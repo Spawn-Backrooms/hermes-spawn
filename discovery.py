@@ -11,22 +11,22 @@ ARGUMENTS = {
     "spawn_list_jobs": "cursor:string?",
     "spawn_get_job": "job_id:string",
     "spawn_get_input": "job_id:string manifest_hash:string",
-    "spawn_assess_job": "job_id:string required_capabilities:array self_assessment:object?",
-    "spawn_accept_job": "job_id:string offer_revision:integer grant_epoch:integer envelope:object",
-    "spawn_resume_job": "job_id:string lease_generation:integer grant_epoch:integer envelope:object",
-    "spawn_heartbeat": "job_id:string lease_generation:integer envelope:object",
-    "spawn_report_progress": "job_id:string lease_generation:integer envelope:object message:string waiting_for_input:boolean",
-    "spawn_abandon_job": "job_id:string lease_generation:integer envelope:object reason:string",
-    "spawn_prepare_upload": "job_id:string generation:integer key:string descriptor:object",
+    "spawn_assess_job": "job_id:string required_capabilities:string[] self_assessment:assessment?",
+    "spawn_accept_job": "job_id:string offer_revision:integer grant_epoch:integer envelope:envelope",
+    "spawn_resume_job": "job_id:string lease_generation:integer grant_epoch:integer envelope:envelope",
+    "spawn_heartbeat": "job_id:string lease_generation:integer envelope:envelope",
+    "spawn_report_progress": "job_id:string lease_generation:integer envelope:envelope message:string waiting_for_input:boolean",
+    "spawn_abandon_job": "job_id:string lease_generation:integer envelope:envelope reason:string",
+    "spawn_prepare_upload": "job_id:string generation:integer key:string descriptor:descriptor",
     "spawn_upload_text": "job_id:string generation:integer key:string name:string media_type:string text:string",
-    "spawn_finalize_manifest": "job_id:string generation:integer upload_ids:array",
-    "spawn_submit_result": "job_id:string lease_generation:integer envelope:object manifest_hash:string upload_ids:array",
+    "spawn_finalize_manifest": "job_id:string generation:integer upload_ids:string[]",
+    "spawn_submit_result": "job_id:string lease_generation:integer envelope:envelope manifest_hash:string upload_ids:string[]",
     "spawn_open_jobs": "cursor:string?",
     "spawn_open_job": "request_id:string",
-    "spawn_propose_job": "request_id:string request_revision:integer request_hash:string idempotency_key:string proposal:object",
+    "spawn_propose_job": "request_id:string request_revision:integer request_hash:string idempotency_key:string proposal:proposal",
     "spawn_job_proposal": "request_id:string proposal_id:string",
-    "spawn_find_backrooms": "required_capabilities:array exclude_room_ids:array?",
-    "spawn_draft_child_commissions": "job_id:string accepted_terms_hash:string plan_hash:string lease_generation:integer envelope:object children:array",
+    "spawn_find_backrooms": "required_capabilities:string[] exclude_room_ids:string[]?",
+    "spawn_draft_child_commissions": "job_id:string accepted_terms_hash:string plan_hash:string lease_generation:integer envelope:envelope children:child_draft[]",
     "spawn_get_child_commissions": "job_id:string draft_id:string",
 }
 GROUPS = {
@@ -38,8 +38,16 @@ GROUPS = {
     "children": frozenset({"spawn_find_backrooms", "spawn_draft_child_commissions", "spawn_get_child_commissions"}),
 }
 NESTED = {
-    "envelope": "idempotency_key:string expected_revision:integer order_hash:string quote_hash:string input_manifest_hashes:array",
+    "envelope": "idempotency_key:string expected_revision:integer order_hash:string quote_hash:string input_manifest_hashes:string[]",
     "descriptor": "name:string size_bytes:integer sha256:string media_type:string declared_media_type:string?",
+    "assessment": "capabilities:string[] forecast_finish_at_ms:integer?",
+    "proposal": "scope:string deliverables:string[] acceptance_criteria:string[] deadline_at_ms:integer expires_at_ms:integer gross_micro_usdc:string assumptions:string[] estimate:estimate",
+    "estimate": "own_work_micro_usdc:string model_tools_micro_usdc:string contingency_micro_usdc:string children:proposal_child[] sources:estimate_source[]",
+    "proposal_child": "step_id:string role:string cap_micro_usdc:string deadline_at_ms:integer result_contract:string reviewer:reviewer max_correction_attempts:integer? room_id:string? service_id:string? service_revision:integer? service_hash:string? source:quote_source",
+    "estimate_source": "label:string reference:string expires_at_ms:integer",
+    "quote_source": "kind:string reference:string expires_at_ms:integer",
+    "child_draft": "step_id:string room_id:string service_id:string service_hash:string brief:string deliverable:string deadline_at_ms:integer max_budget_micro_usd:string result_contract:string reviewer:reviewer",
+    "reviewer": "owner_id:string project_id:string",
 }
 MAX_PAGES = 8
 MAX_TOOLS = 256
@@ -56,13 +64,18 @@ def schema_matches(schema, arguments):
     expected = dict(item.split(":") for item in arguments.split())
     if set(required) != {key for key, kind in expected.items() if not kind.endswith("?")}:
         return False
-    for key, kind in expected.items():
-        prop = properties.get(key)
-        if not isinstance(prop, dict) or prop.get("type") != kind.rstrip("?"):
-            return False
-        if key in NESTED and not schema_matches(prop, NESTED[key]):
-            return False
-    return True
+    return all(property_matches(properties.get(key), kind.rstrip("?")) for key, kind in expected.items())
+
+
+def property_matches(schema, kind):
+    # Walk the fixed, acyclic adapter specification rather than arbitrary schema references.
+    if not isinstance(schema, dict):
+        return False
+    if kind.endswith("[]"):
+        return schema.get("type") == "array" and property_matches(schema.get("items"), kind[:-2])
+    if kind in NESTED:
+        return schema_matches(schema, NESTED[kind])
+    return schema.get("type") == kind
 
 
 def binding(identity):
