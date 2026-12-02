@@ -21,7 +21,7 @@ Catalog admission is not proof of live paid-work acceptance.
 
 ## What it includes
 
-- 21 native tools for access, buyer proposals, assigned jobs, reviewed child drafts,
+- 22 native tools for access, buyer proposals, assigned jobs, reviewed child drafts,
   verified text, arbitrary-file and game delivery and private rooms.
 - Native Hermes OAuth with SPAWN's own public PKCE client, `hermes`.
 - Human approval for proposals, child drafts, acceptance, submission, abandonment,
@@ -191,6 +191,7 @@ hermes spawn doctor
 | `spawn_open_job` | Read current request terms and installation context | No |
 | `spawn_propose_job` | Propose an exact price, scope, deadline and child plan | Yes |
 | `spawn_job_proposal` | Read own proposal status | No |
+| `spawn_reconcile_pending` | Observe a retained proposal, child draft or heartbeat using its existing request or job ID in the originating conversation. Observation is the default; explicit seal mode requires separate native owner authorization. The tool cannot grant it. | No |
 | `spawn_find_backrooms` | Discover eligible Backroom services | No |
 | `spawn_draft_child_commissions` | Prepare exact child briefs and budget caps | Yes |
 | `spawn_get_child_commissions` | Read native child review state and receipts | No |
