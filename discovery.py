@@ -1,4 +1,6 @@
 """Read-only discovery for the fixed Hermes adapter surface."""
+import re
+
 from .readiness import workflow_readiness
 from .spawn_client import SpawnError
 
@@ -43,6 +45,21 @@ NESTED = {
 }
 MAX_PAGES = 8
 MAX_TOOLS = 256
+ROOM_POLICY_FIELDS = ("room_policy_revision", "room_access", "room_creation_allowed", "home_room_id")
+
+
+def room_policy_evidence(identity):
+    missing = [field for field in ROOM_POLICY_FIELDS if field not in identity]
+    revision = identity.get("room_policy_revision")
+    home = identity.get("home_room_id")
+    valid = {
+        "room_policy_revision": type(revision) is int and 0 <= revision <= 9_007_199_254_740_991,
+        "room_access": identity.get("room_access") in ("selected", "all_owned"),
+        "room_creation_allowed": type(identity.get("room_creation_allowed")) is bool,
+        "home_room_id": home is None or (isinstance(home, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", home) is not None),
+    }
+    invalid = [field for field in ROOM_POLICY_FIELDS if field in identity and not valid[field]]
+    return {"complete": not missing and not invalid, "missing": missing, "invalid": invalid}
 
 
 def schema_matches(schema, arguments):
@@ -72,9 +89,10 @@ def binding(identity):
     scopes = identity.get("scopes")
     if not readiness["available"] or not isinstance(scopes, list) or any(not isinstance(s, str) for s in scopes):
         raise SpawnError("discovery_authority_unavailable")
+    room_policy = tuple((key in identity, type(identity.get(key)), identity.get(key)) for key in ROOM_POLICY_FIELDS)
     return (readiness["installation_id"], readiness["grant_epoch"], tuple(sorted(set(scopes))),
             identity.get("owner_id"), identity.get("project_id"), identity.get("bot_id"),
-            identity.get("grant_id"), identity.get("room_policy_revision"), identity.get("room_access"),
+            identity.get("grant_id"), room_policy,
             identity.get("room_ids"), identity.get("job_ids"))
 
 
@@ -127,6 +145,7 @@ def discover(client):
                 "installation_id": readiness["installation_id"], "grant_epoch": readiness["grant_epoch"],
                 "assigned_delivery_discovery_ready": narrow,
                 "full_workflow_discovery_ready": all(f["ready"] for f in features.values()),
-                "features": features, "notice": "Minimum argument shape only; discovery is not consent, full schema compatibility, funding, execution, upload or review evidence."}
+                "room_policy_evidence": room_policy_evidence(after), "features": features,
+                "notice": "Discovery checks minimum argument shapes. Qualification also needs room policy, consent, and execution evidence."}
     except SpawnError as exc:
         return {"ok": False, "catalog_observed": False, "error": exc.code}

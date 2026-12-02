@@ -30,13 +30,14 @@ def tools():
 
 
 class Client:
-    def __init__(self, pages, after=None):
+    def __init__(self, pages, after=None, before=None):
         self.pages, self.calls, self.after = list(pages), [], after
+        self.before = identity() if before is None else before
 
     def call_tool(self, name):
         assert name == "spawn_identity"
         self.calls.append(name)
-        return copy.deepcopy(self.after if self.after is not None and self.calls.count(name) > 1 else identity())
+        return copy.deepcopy(self.after if self.after is not None and self.calls.count(name) > 1 else self.before)
 
     def _rpc(self, name, args):
         assert name == "tools/list"
@@ -50,7 +51,28 @@ class DiscoveryTests(unittest.TestCase):
         client = Client([{"tools": all_tools[:3], "nextCursor": "page2"}, {"tools": all_tools[3:]}])
         result = discovery.discover(client)
         self.assertTrue(result["full_workflow_discovery_ready"])
+        self.assertEqual({"complete": False, "missing": list(discovery.ROOM_POLICY_FIELDS), "invalid": []},
+                         result["room_policy_evidence"])
         self.assertEqual(["spawn_identity", ("tools/list", {}), ("tools/list", {"cursor": "page2"}), "spawn_identity"], client.calls)
+
+    def test_distinguishes_complete_and_invalid_room_policy_types(self):
+        before = dict(identity(), room_policy_revision=0, room_access="selected",
+                      room_creation_allowed=False, home_room_id=None)
+        result = discovery.discover(Client([{"tools": tools()}], before=before))
+        self.assertEqual({"complete": True, "missing": [], "invalid": []}, result["room_policy_evidence"])
+        before["room_creation_allowed"] = 0
+        result = discovery.discover(Client([{"tools": tools()}], before=before))
+        self.assertTrue(result["ok"])
+        self.assertEqual({"complete": False, "missing": [], "invalid": ["room_creation_allowed"]},
+                         result["room_policy_evidence"])
+
+    def test_changed_home_or_room_creation_rejects_catalog(self):
+        before = dict(identity(), room_creation_allowed=False)
+        for change in ({"home_room_id": None}, {"room_creation_allowed": True}, {"room_creation_allowed": 0}):
+            with self.subTest(change=change):
+                after = dict(before, **change)
+                result = discovery.discover(Client([{"tools": tools()}], before=before, after=after))
+                self.assertEqual("discovery_authority_changed", result["error"])
 
     def test_missing_delivery_tool_blocks_narrow(self):
         client = Client([{"tools": [t for t in tools() if t["name"] != "spawn_submit_result"]}])
