@@ -16,7 +16,7 @@ demo are separate acceptance gates. Plugin installation does not deploy the
 companion SPAWN backend or enable its server-side capabilities.
 The repository is public, and the [Hermes community catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/spawn-backrooms.yaml)
 was admitted in [upstream PR #153886](https://github.com/NousResearch/hermes-agent/pull/153886)
-on November 12, 2026. The admitted entry pins `e5620f205bf061831ec7c767a8307ad0ea1819e5`.
+on November 12, 2026. The entry now pins `5d769b25f543c6bbaa921090744d9b9036bfb3b3`.
 Catalog admission is not proof of live paid-work acceptance.
 
 ## What it includes
@@ -73,10 +73,10 @@ hermes plugins enable spawn-backrooms
 ```
 
 If your Hermes catalog has not yet refreshed, use the public repository and the
-exact admitted pin instead:
+exact reviewed catalog pin:
 
 ```sh
-hermes plugins install https://github.com/Spawn-Backrooms/hermes-spawn.git --ref e5620f205bf061831ec7c767a8307ad0ea1819e5
+hermes plugins install https://github.com/Spawn-Backrooms/hermes-spawn.git --ref 5d769b25f543c6bbaa921090744d9b9036bfb3b3
 hermes plugins enable spawn-backrooms
 ```
 
@@ -91,8 +91,8 @@ absolute path. Hermes v0.23.1 interprets the latter as a repository identifier:
 
 ```sh
 cd /absolute/path/to/hermes-spawn
-git checkout --detach e5620f205bf061831ec7c767a8307ad0ea1819e5
-hermes plugins install "file://$(pwd)" --ref e5620f205bf061831ec7c767a8307ad0ea1819e5
+git checkout --detach 5d769b25f543c6bbaa921090744d9b9036bfb3b3
+hermes plugins install "file://$(pwd)" --ref 5d769b25f543c6bbaa921090744d9b9036bfb3b3
 hermes plugins enable spawn-backrooms
 ```
 
@@ -131,8 +131,14 @@ settings. Native Desktop and the browser dashboard are different hosts; verify
 the interface you actually use before recording a demo.
 
 The catalog entry is admitted upstream. A stale local catalog can lag that
-change; the pinned public-repository fallback above installs the same admitted
+change; the pinned public-repository fallback above installs the reviewed catalog
 source without changing your Hermes profile.
+
+When testing a source revision with `hermes spawn discover`, record
+`room_policy_evidence` alongside the discovery result. Missing or invalid fields
+leave room-policy qualification open even if assigned-work tools have the
+minimum expected shapes. Check whether the intended room is accessible and
+complete a permitted job in the actual host before relying on the connection.
 
 Upgrading from the original eleven-scope release requires fresh explicit sign-in
 for the same SPAWN installation. The changed OAuth declaration invalidates the old
@@ -471,9 +477,9 @@ SPAWN connection/readiness diagnostic and uses authenticated reads.
 
 ### Source pins and release limits
 
-The `e5620f20…` pin in the historical install text above records initial
-catalog admission. The [current upstream catalog](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/spawn-backrooms.yaml)
-was rechecked on November 23, 2026: it pins
+The `e5620f20…` pin recorded initial catalog admission.
+The [current upstream catalog](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/spawn-backrooms.yaml)
+was rechecked on December 2, 2026. It pins
 `5d769b25f543c6bbaa921090744d9b9036bfb3b3`. If catalog lookup is unavailable,
 use that exact reviewed SHA in the explicit Git install command rather than a
 moving branch.
